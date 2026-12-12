@@ -80,19 +80,21 @@ the order and the minimum commands.
 ### 1. Remote state
 ```bash
 ./labs/03-foundation/bootstrap.sh          # writes labs/03-foundation/backend.hcl (gitignored)
-export TF_VAR_owner_email=<owner email>    # owner tag on governed resource groups
-export TF_VAR_state_storage_account=<state storage account from bootstrap>
+export TF_VAR_owner_email="you@example.com"        # owner tag on governed resource groups
+export TF_VAR_state_storage_account="stgrctfstateXXXXXXXX"   # printed by bootstrap.sh
 ```
 
 ### 2. Stages, in order
-For each of `01-foundation`, `02-activation`, `03-evidence-store`, `04-reporting`,
-`06-enforcement`:
+Run this once per stage, in order: `01-foundation`, `02-activation`,
+`03-evidence-store`, `04-reporting`, `06-enforcement`.
 ```bash
-cd stages/<stage>
+STAGE=01-foundation                        # then the next stage, in order
+cd "stages/$STAGE"
 terraform init -backend-config=../../labs/03-foundation/backend.hcl
 terraform plan -out=plan.tfplan
-prowler iac --scan-path ..                 # review new findings before applying
+prowler iac --scan-path ../..              # review new findings before applying
 terraform apply plan.tfplan && rm plan.tfplan
+cd ../..
 ```
 A plan file can contain secrets (storage keys), so delete it straight after use.
 (`*.tfplan` is gitignored, so a forgotten one can't be committed by accident.)
