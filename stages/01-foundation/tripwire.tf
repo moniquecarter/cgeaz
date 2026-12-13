@@ -48,7 +48,10 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "out_of_band_writes" {
   window_duration      = "PT2H"
 
   criteria {
-    query = <<-KQL
+    # replace() strips Windows line endings: a checkout on Windows (core.autocrlf) gives the
+    # heredoc CRLF, CI on Linux gives LF, and Azure stores the query verbatim. Without it the
+    # nightly drift check reported this query as changed after every apply from Windows.
+    query = replace(<<-KQL
       AzureActivity
       | where ingestion_time() > ago(1h)
       | where CategoryValue == "Administrative"
@@ -57,6 +60,7 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "out_of_band_writes" {
       | where Caller !in~ ("${azurerm_user_assigned_identity.remediation.principal_id}", "${azurerm_user_assigned_identity.remediation.client_id}")
       | project TimeGenerated, Caller, OperationNameValue, ResourceGroup, _ResourceId
     KQL
+    , "\r", "")
 
     time_aggregation_method = "Count"
     operator                = "GreaterThan"
