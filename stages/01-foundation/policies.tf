@@ -30,6 +30,9 @@ resource "azurerm_policy_definition" "require_env_tag" {
 }
 
 # --- 2. Deny public blob access on storage accounts (clear-cut, framework-mandated: earned Deny) ---
+# blast radius: rejects any create/update that sets allowBlobPublicAccess = true under
+# mg-grc-sandbox; existing accounts are not modified, but their updates fail until fixed.
+# Breaks: workloads serving anonymous blobs. rollback: public_blob_policy_effect = "Audit".
 
 resource "azurerm_policy_definition" "deny_public_blob" {
   name                = "cge-deny-public-blob"
@@ -59,6 +62,9 @@ resource "azurerm_policy_definition" "deny_public_blob" {
 
 # --- 3. deployIfNotExists: storage accounts missing diagnostic settings get them, routed to the GRC workspace ---
 # Logging that enforces its own coverage. Remediation runs AS the identity in identity.tf.
+# blast radius: adds one diagnostic setting (Transaction metrics) per storage account; takes
+# one of five setting slots, small ingestion cost, no data/access/network change.
+# rollback: remove the reference from the initiative; deployed settings stay until removed.
 
 resource "azurerm_policy_definition" "storage_diagnostics" {
   name                = "cge-dine-storage-diagnostics"
@@ -129,6 +135,15 @@ resource "azurerm_policy_definition" "storage_diagnostics" {
   })
 }
 
+# --- 4. Infrastructure (double) encryption on storage: Microsoft built-in, found by name ---
+# Own control (fork). Discovery-first: the built-in is read by display name, no hardcoded ID.
+# blast radius: Audit changes nothing, it reports storage accounts without infrastructure
+# encryption. Escalating to Deny would refuse every new account without it, including
+# seed-estate.sh's. rollback: infra_encryption_effect = "Disabled".
+data "azurerm_policy_definition" "infra_encryption" {
+  display_name = "Storage accounts should have infrastructure encryption"
+}
+
 # --- The initiative: one assignment, whole-sandbox inheritance ---
 
 resource "azurerm_management_group_policy_set_definition" "grc_baseline" {
@@ -141,6 +156,7 @@ resource "azurerm_management_group_policy_set_definition" "grc_baseline" {
     tagEffect        = { type = "String", defaultValue = "Audit" }
     publicBlobEffect = { type = "String", defaultValue = "Deny" }
     blobLogsEffect   = { type = "String", defaultValue = "AuditIfNotExists" }
+    infraEncEffect   = { type = "String", defaultValue = "Audit" }
     workspaceId      = { type = "String" }
   })
 
@@ -174,6 +190,14 @@ resource "azurerm_management_group_policy_set_definition" "grc_baseline" {
       workspaceId = { value = "[parameters('workspaceId')]" }
     })
   }
+
+  policy_definition_reference {
+    policy_definition_id = data.azurerm_policy_definition.infra_encryption.id
+    reference_id         = "hbaiInfraEncryption"
+    parameter_values = jsonencode({
+      effect = { value = "[parameters('infraEncEffect')]" }
+    })
+  }
 }
 
 resource "azurerm_management_group_policy_assignment" "grc_baseline" {
@@ -187,6 +211,7 @@ resource "azurerm_management_group_policy_assignment" "grc_baseline" {
     tagEffect        = { value = var.tag_policy_effect }
     publicBlobEffect = { value = var.public_blob_policy_effect }
     blobLogsEffect   = { value = var.blob_access_logs_effect }
+    infraEncEffect   = { value = var.infra_encryption_effect }
     workspaceId      = { value = azurerm_log_analytics_workspace.grc.id }
   })
 

@@ -58,6 +58,9 @@ exception, shared keys on the two Functions runtime accounts, is documented in
 | **Drift detector fix** (`terraform_wrapper: false`) | The wrapper swallowed exit code 2, so drift was never reported | `.github/workflows/drift.yml`, PR #2 |
 | **Tripwire**: hourly log alert on Activity Log writes and deletes by anyone but the remediation identity | The second drift direction, "who is touching reality?", was described in the starter but never built | `stages/01-foundation/tripwire.tf` |
 | **Pinned deployer identity** for stage 03 | CI plans wanted to move evidence-store write access from the owner to the CI identity, a nightly false alarm and a separation-of-duties risk | `stages/03-evidence-store`, PR #17 |
+| **Gate rule unit tests** (13, compliant and non-compliant fixtures) run by `conftest verify` before every gate | The tests showed the starter's `policy_identity.rego` never fired: plan JSON renders a missing identity block as `[]`, which Rego treats as present. Fixed to count the blocks | `policy/*_test.rego`, `policy/policy_identity.rego` |
+| **Double encryption by default** (`infrastructure_encryption_enabled`) on every storage account, plus the built-in "Storage accounts should have infrastructure encryption" policy in Audit | Infrastructure encryption is the baseline for new deployments; it can only be set at creation, so the three accounts that predate the decision keep running (`ignore_changes`) and are tracked in RA-002 instead of being destroyed with their WORM history | stages 01, 03, 04; [RISK-ACCEPTANCES.md](docs/RISK-ACCEPTANCES.md) |
+| **Workflow hardening**: every action pinned to a commit SHA, no workflow expression interpolated into a script, drift issues redacted | A moved tag can't change what runs; drift issues are public and used to print subscription and resource IDs | `.github/workflows/` |
 | **Prowler IaC scanning before deploy**, with HTTPS-only enforced on both Function Apps | Shift-left: Terraform is scanned (Prowler 5.43.0 with Trivy) before it reaches Azure; remaining findings are fixed or formally accepted | PR #9, [RISK-ACCEPTANCES.md](docs/RISK-ACCEPTANCES.md) |
 
 ## Deploy from an empty subscription
@@ -146,6 +149,53 @@ match a merged pull request.
   `reports` container, 90-day retention. A report can't be changed or deleted once written.
 - **Tracing a number:** every SAR names its collection run and crosswalk build and lists
   the stored queries behind its counts.
+
+### WORM: failed-delete proof
+
+The `reports` container carries a time-based immutability policy (state `Unlocked` so the
+course teardown works; production locks it), 90 days:
+
+```text
+$ az storage container immutability-policy show --account-name <evidence account> \
+    --container-name reports --query "{state:state, days:immutabilityPeriodSinceCreationInDays}" -o table
+State     Days
+--------  ------
+Unlocked  90
+```
+
+Deleting a blob inside the retention window is refused by the platform, for every identity
+including the owner. Test on 2026-12-13 against `worm-test.txt` (written 2026-10-18 in
+Lab 04, retained until about 2027-01-16):
+
+```text
+$ az storage blob delete --account-name <evidence account> --container-name reports \
+    --name worm-test.txt --auth-mode login
+This operation is not permitted as the blob is immutable due to a policy.
+ErrorCode:BlobImmutableDueToPolicy
+```
+
+### Run history: timers, not a burst
+
+Listing of the `reports` container on 2026-12-13 (`az storage blob list ... --query
+"[].{name:name, created:properties.creationTime}"`): 119 blobs.
+
+| ISO week | POA&M files (`.json` + `.xlsx`, daily 06:00 UTC) | SAR (`.md`, Mondays 07:00 UTC) |
+|---|---|---|
+| 2026-W43 (Oct 19-25) | 12 | 1 |
+| 2026-W44 | 14 | 1 |
+| 2026-W45 | 14 | 1 |
+| 2026-W46 | 14 | 1 |
+| 2026-W47 | 14 | 1 |
+| 2026-W48 | 14 | 1 |
+| 2026-W49 | 14 | 1 |
+| 2026-W50 (Dec 7-13) | 14 | 1 |
+
+- POA&M every day from 2026-10-19 to 2026-12-13, except **2026-10-20**: the timer did not
+  fire (function execution count 0 that morning). The Function Apps have no Application
+  Insights, so the cause can't be traced; adding it is the planned fix (observability,
+  CSF DE.CM).
+- SAR every Monday, eight in a row (2026-10-19 to 2026-12-07).
+- Only three files were created outside the timer hours (12:00 UTC, the first lab runs).
 
 ## Documentation
 

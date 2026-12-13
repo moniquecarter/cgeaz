@@ -95,6 +95,15 @@ resource "azurerm_storage_account" "evidence" {
   }
 
   tags = local.common_tags
+
+  # Double encryption (CIS Azure, Level 2) is the default for every new deployment.
+  # It can only be set at creation; ignore_changes keeps accounts that predate the
+  # decision from being destroyed and recreated (RA-002). Audit policy: stage 01.
+  infrastructure_encryption_enabled = true
+
+  lifecycle {
+    ignore_changes = [infrastructure_encryption_enabled]
+  }
 }
 
 resource "azurerm_storage_container" "reports" {
