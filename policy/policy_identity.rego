@@ -14,6 +14,8 @@ deny contains msg if {
 	some rc in input.resource_changes
 	rc.type in assignment_types
 	rc.change.actions[_] != "delete"
-	not rc.change.after.identity
+	# `terraform show -json` renders a missing identity block as [], which Rego treats
+	# as present; `not after.identity` let it through. Count the blocks instead.
+	count(object.get(rc.change.after, "identity", [])) == 0
 	msg := sprintf("%s: policy assignments must carry an identity block (remediation effects silently no-op without one)", [rc.address])
 }

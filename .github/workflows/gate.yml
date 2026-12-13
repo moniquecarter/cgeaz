@@ -35,13 +35,12 @@ jobs:
       matrix:
         stage: [01-foundation, 03-evidence-store, 04-reporting, 06-enforcement]
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_wrapper: false
 
-      - uses: azure/login@v2
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -56,19 +55,29 @@ jobs:
 
       - name: terraform validate + plan
         working-directory: stages/${{ matrix.stage }}
+        # The log is public: full init/plan output (resource IDs carry the subscription ID)
+        # goes to files on the runner; the log shows only the result lines.
         run: |
-          terraform init -input=false -backend-config=../../labs/03-foundation/backend.hcl
-          terraform validate
-          terraform plan -input=false -out=tf.plan
+          set -o pipefail
+          terraform init -input=false -no-color -backend-config=../../labs/03-foundation/backend.hcl > init.txt 2>&1 \
+            || { grep -E 'Error' init.txt; exit 1; }
+          terraform validate -no-color
+          terraform plan -input=false -no-color -out=tf.plan > plan.txt 2>&1 \
+            || { grep -E 'Error' plan.txt; exit 1; }
+          grep -E '^(Plan:|No changes)' plan.txt
           terraform show -json tf.plan > plan.json
 
       # Pinned conftest + checksum, instead of instrumenta/conftest-action@master: that action
       # bundles an OPA older than 0.59 that can't parse `import rego.v1`, and an unpinned
       # @master is a supply-chain risk. 0.71.1 (OPA 1.21.1) matches local validation.
       - name: OPA gate (conftest 0.71.1, pinned)
+        # matrix value passed as an environment variable, never interpolated into the script
+        env:
+          STAGE: ${{ matrix.stage }}
         run: |
           curl -sSfL -o conftest.tar.gz \
             https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
           echo "c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985  conftest.tar.gz" | sha256sum -c -
           tar -xzf conftest.tar.gz conftest
-          ./conftest test stages/${{ matrix.stage }}/plan.json -p policy
+          ./conftest verify -p policy   # the rules' own unit tests must pass first
+          ./conftest test "stages/${STAGE}/plan.json" -p policy

@@ -16,6 +16,7 @@ for each is in [ARCHITECTURE.md](ARCHITECTURE.md); accepted gaps are in
 | `cge-require-env-tag-rg` (Audit) | Inventory hygiene; owner accountability feeds the POA&M | ID.AM |
 | `cge-deny-public-blob` (Deny) | Prevents public blob exposure at the API, before the resource exists | PR.DS |
 | `cge-dine-storage-diagnostics` (DeployIfNotExists) | Routes storage metrics to the workspace and enforces its own coverage. Metrics only: no access logs (see next row) | PR.PS, DE.CM |
+| Built-in "Storage accounts should have infrastructure encryption" (Audit, `hbaiInfraEncryption` in the initiative) — **own (fork)** | Double encryption is the pipeline's baseline (code default in stages 03/04); this reports every account without it. Found by display name through a data source, effect behind `infra_encryption_effect` | PR.DS |
 | `hbai-dine-blob-access-logs` (AuditIfNotExists → DeployIfNotExists) — **own (fork)** | Blob access logs (read/write/delete) to the GRC workspace; closes the starter's metrics-only gap, so "who touched the evidence" has an answer | DE.CM, PR.PS |
 | Remediation identity (user-assigned, whitelist roles) | Every automated change has a named, auditable author | PR.AA, GV.RR |
 | Log Analytics workspace + Activity Log routing | Central audit trail beyond the 90-day default | DE.CM, PR.PS |
@@ -62,8 +63,9 @@ for each is in [ARCHITECTURE.md](ARCHITECTURE.md); accepted gaps are in
 |---|---|---|
 | `storage.rego`: no public blob access | Pipeline storage that allows public blobs | PR.DS |
 | `storage.rego`: shared keys disabled | Pipeline storage with shared-key access; the Functions runtime accounts are the one documented exception (RA-001) | PR.AA, PR.DS |
-| `policy_identity.rego` | Remediation that silently never runs | PR.PS |
+| `policy_identity.rego` | Remediation that silently never runs. **(fork)** Fixed: the starter's `not after.identity` let an empty identity block (`[]` in plan JSON) through; it now counts the blocks. The rule is effect-agnostic; stage 02's audit-only NIST CSF assignment carries no identity and is outside the gate (local-only stage) | PR.PS |
 | `broad_roles.rego` | Owner/Contributor grants in governance code | PR.AA |
+| `policy/*_test.rego` **(fork)** | 13 unit tests, compliant and non-compliant fixtures for every rule (including the RA-001 shared-key exception and its limit); `conftest verify` runs in the gate before any plan is evaluated. The identity tests found the bug above | PR.PS, ID.IM |
 
 ## CI and change control (fork: added to this catalog)
 
@@ -76,4 +78,17 @@ for each is in [ARCHITECTURE.md](ARCHITECTURE.md); accepted gaps are in
 | `drift.yml` (nightly, `-detailed-exitcode`) | Out-of-band change opens an issue with the diff | DE.CM, DE.AE |
 | Tripwire `alert-grc-out-of-band-writes-dev` + action group `ag-grc-owner-dev` (`stages/01-foundation/tripwire.tf`) **(fork)** | Hourly log alert: any successful write or delete in the Activity Log by a caller other than the remediation identity emails the owner, one alert per caller. Answers *who* is touching reality, including resources Terraform doesn't manage | DE.CM, DE.AE |
 | Prowler IaC scan before every apply | Terraform is scanned before it reaches Azure; findings are fixed or formally accepted | ID.RA, PR.PS |
-| Risk acceptances (RA-001 to RA-003) | Accepted findings carry a compensating control, an owner and a review date | GV.RM, ID.RA |
+| Risk acceptances (RA-001 to RA-004) | Accepted findings carry a compensating control, an owner and a review date (14-day interval) | GV.RM, ID.RA |
+
+## Blast radius of every enforcement policy
+
+Audit-only controls (`cge-require-env-tag-rg`, the NIST CSF 2.0 initiative) change nothing
+and have no blast radius. Every control that can block or change a resource:
+
+| Policy (effect, scope) | What changes | What could break | Rollback |
+|---|---|---|---|
+| `cge-deny-public-blob` (Deny, `mg-grc-sandbox`) | Any create or update that sets `allowBlobPublicAccess = true` on a storage account is rejected at the API (`RequestDisallowedByPolicy`). Existing accounts are not modified | A workload that serves anonymous blobs (static assets, public downloads) cannot be deployed; any update to an existing public account fails until it is fixed. `seed-estate.sh` expects this: its deliberately public account is refused and created without public access instead, which shows the control working | Reviewed PR: `public_blob_policy_effect = "Audit"` (stage 01) |
+| `cge-dine-storage-diagnostics` (DeployIfNotExists, initiative) | Adds diagnostic setting `ds-to-grc-workspace` (Transaction metrics to `law-grc-sandbox`) to storage accounts that lack it, as the remediation identity | Uses one of the five diagnostic-setting slots per resource; small Log Analytics ingestion cost. No data, access or network change | Reviewed PR removing the reference from `cge-grc-baseline`; settings already deployed stay until removed by hand |
+| `hbai-dine-blob-access-logs` (DeployIfNotExists, initiative) **own** | Adds `ds-blob-access-to-grc` (StorageRead/Write/Delete) per blob service | One more diagnostic-setting slot; ingestion about 300 MB a month across the sandbox, within the free allowance. No data, access or network change | `blob_access_logs_effect = "Disabled"`; deployed settings stay until removed. Detail in `docs/ARCHITECTURE.md` section 6 |
+| Infrastructure encryption (built-in, Audit, initiative) **own** | Nothing: Audit only reports accounts without double encryption (the three that predate the decision, and the seed accounts) | Nothing today. Escalated to Deny, every new storage account without it would be refused, including `seed-estate.sh`'s | `infra_encryption_effect = "Disabled"` by reviewed PR |
+| `cge-fix-public-blob` (Modify, stage 06, mode `dry-run`) | Flips `allowBlobPublicAccess` to `false` on existing storage accounts under `mg-grc-sandbox`. In `dry-run` nothing happens until a human creates the remediation task | Anonymous readers of an affected account start getting `PublicAccessNotPermitted`. Cannot delete anything, read data, or touch any other property; `conflictEffect = audit` | `remediation_mode = "audit"` by reviewed PR; accounts already flipped keep `false` until changed by hand |

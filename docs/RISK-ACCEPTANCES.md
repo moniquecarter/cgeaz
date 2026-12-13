@@ -23,9 +23,9 @@ repository: a list of known weaknesses is a map for an attacker.
 
 | ID | Check | Severity | Resources | Rating | Owner | Accepted | Review by |
 |---|---|---|---|---|---|---|---|
-| RA-001 | AZU-0012 storage network default action is Allow | Critical | 3 storage accounts | 2 × 5 = 10 | @moniquecarter | 2026-11-01 | 2026-11-15 |
-| RA-002 | AZU-0061 infrastructure encryption not enabled | Medium | 3 storage accounts | 1 × 3 = 3 | @moniquecarter | 2026-11-01 | 2026-11-15 |
-| RA-003 | AZU-0058 storage not geo-redundant | Low | 3 storage accounts | 2 × 2 = 4 | @moniquecarter | 2026-11-01 | 2026-11-15 |
+| RA-001 | AZU-0012 storage network default action is Allow | Critical | 3 storage accounts | 2 × 5 = 10 | @moniquecarter | 2026-11-01 | 2026-12-27 |
+| RA-002 | AZU-0061 infrastructure encryption missing on accounts that predate the decision | Medium | 3 storage accounts | 1 × 3 = 3 | @moniquecarter | 2026-11-01 | 2026-12-27 |
+| RA-003 | AZU-0058 storage not geo-redundant | Low | 3 storage accounts | 2 × 2 = 4 | @moniquecarter | 2026-11-01 | 2026-12-27 |
 | RA-004 | Defender for Storage plan set to Free (below the course activation baseline) | Medium | subscription (all storage accounts) | 2 × 3 = 6 | @moniquecarter | 2026-12-12 | 2026-12-26 |
 
 Resources, by Terraform address:
@@ -62,7 +62,8 @@ internet. This is not hypothetical: on 2026-10-31 the IaC scan found those keys 
 text in a local `terraform show -json` file left from a conftest run. The file was
 gitignored and never committed; it was deleted the same day. Likelihood stays at 2
 because keys only exist in Terraform state, app settings and short-lived plan files, and
-the pipeline's own secret scan catches the last of these.
+plan files are gitignored and deleted after use; gitleaks runs locally before every push
+(0 leaks across the whole history).
 
 **Exit criteria.** Move the apps to a VNet-capable plan with private endpoints, or switch
 `AzureWebJobsStorage` to identity-based connections and disable shared keys. The research
@@ -70,28 +71,45 @@ enclave is built with private endpoints from the start.
 
 **Mappings.** NIST 800-53 SC-7, AC-17 · CSF 2.0 PR.IR-01, GV.RM
 
-## RA-002: Infrastructure encryption not enabled
+## RA-002: Infrastructure encryption missing on accounts that predate the decision
 
-**Finding.** The accounts use Azure's platform encryption (AES-256, Microsoft-managed keys)
-but not the optional second layer at the infrastructure level (Trivy AZU-0061).
+**Finding.** The three pipeline storage accounts use Azure's platform encryption (AES-256,
+Microsoft-managed keys) but not the second, infrastructure-level layer (Trivy AZU-0061;
+CIS Azure Benchmark, Level 2).
 
-**Why it isn't fixed.** `infrastructure_encryption_enabled` can only be set when an account
-is created; in Terraform, changing it destroys and recreates the account. For
-`azurerm_storage_account.evidence`, that means deleting the WORM report history the
-pipeline exists to keep, and the immutability policy would likely make the destroy fail
-partway through. A plan with this change was prepared on 2026-11-01 and withdrawn before
-apply for that reason.
+**Decision (2026-12-13).** Double encryption is the baseline for this pipeline:
+- **Code default:** `infrastructure_encryption_enabled = true` on every storage account in
+  stages 03 and 04, so any new deployment (another project, another subscription) gets it
+  from day one.
+- **Detective control:** the built-in policy "Storage accounts should have infrastructure
+  encryption" in the `cge-grc-baseline` initiative at `mg-grc-sandbox`, effect Audit
+  (`infra_encryption_effect`), so every account without it shows up as non-compliant and
+  in the POA&M.
 
-**Compensating controls.** Platform encryption at rest is always on; TLS 1.2 in transit;
-the evidence store holds compliance metadata, not regulated research data.
+**Why the existing accounts aren't fixed.** The setting can only be chosen at creation; in
+Terraform, changing it destroys and recreates the account. For
+`azurerm_storage_account.evidence` that means deleting the WORM report history the pipeline
+exists to keep (and the immutability policy would likely make the destroy fail partway).
+`lifecycle { ignore_changes = [infrastructure_encryption_enabled] }` keeps the three
+existing accounts as they are. The code therefore says "on" while these three accounts are
+"off"; this entry is the record of that gap.
+
+**Compensating controls.** Platform encryption at rest is always on (FIPS 140-2 validated);
+TLS 1.2 in transit; the evidence store holds compliance metadata, not regulated research
+data; the Audit policy keeps the gap visible.
 
 **Residual risk.** Low. Double encryption protects against a flaw in one encryption layer
-or its keys; the single layer is still FIPS 140-2 validated.
+or its keys.
 
-**Exit criteria.** Enabled from day one on every new account, including all research
-enclave storage. Existing accounts get it only if they are rebuilt for another reason.
+**Exit criteria.** The three accounts get it when they are rebuilt (the two Functions
+runtime accounts can be rebuilt without data loss at a planned maintenance window; the
+evidence account only with a migration of its report history). Escalate the policy to Deny
+once no account in scope lacks it.
 
-**Mappings.** NIST 800-53 SC-28, SC-28(1) · CSF 2.0 PR.DS-01
+**Mappings.** NIST 800-53 SC-28, SC-28(1) · CSF 2.0 PR.DS-01 · CIS Azure (storage,
+infrastructure encryption)
+
+---
 
 ## RA-003: Storage not geo-redundant
 
@@ -199,3 +217,4 @@ compliance is the verification.
 | 2026-11-01 | RA-001 to RA-003 accepted after the Prowler IaC baseline. Fixed in the same pass: AZU-0004 (HTTPS-only on both Function Apps), and the plaintext keys in local plan files (deleted). |
 | 2026-11-01 | AZU-0057 fixed by `hbai-dine-blob-access-logs` (audit, escalate, remediate: 5 of 5 Compliant); recorded as a scanner limitation. RA-001 compensating controls updated to include blob access logs. |
 | 2026-12-12 | RA-004 accepted: Defender for Storage set to Free for cost. |
+| 2026-12-13 | Review by the owner (four weeks after the 2026-11-15 due date). RA-001 and RA-003 kept: reasons still hold, no exit criterion met. RA-001 residual-risk text corrected: it claimed a secret scan in the pipeline; secret scanning is local (gitleaks before every push, 0 leaks across the whole history). RA-002 narrowed: infrastructure encryption is now the code default for every new deployment and audited by policy; only the three accounts that predate the decision remain. Review interval 14 days; next 2026-12-27. |

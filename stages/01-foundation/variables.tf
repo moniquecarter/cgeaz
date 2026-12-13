@@ -44,3 +44,13 @@ variable "blob_access_logs_effect" {
     error_message = "blob_access_logs_effect must be DeployIfNotExists, AuditIfNotExists, or Disabled."
   }
 }
+
+variable "infra_encryption_effect" {
+  description = "Effect for the built-in infrastructure-encryption policy. Audit first (new control); Deny only by reviewed change."
+  type        = string
+  default     = "Audit"
+  validation {
+    condition     = contains(["Audit", "Deny", "Disabled"], var.infra_encryption_effect)
+    error_message = "infra_encryption_effect must be Audit, Deny, or Disabled."
+  }
+}
