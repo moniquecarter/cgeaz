@@ -1,3 +1,5 @@
+https://github.com/user-attachments/assets/45eee5ba-7614-47be-95c7-5b8703775840
+
 # Azure GRC Evidence Pipeline
 
 An automated governance, risk and compliance (GRC) pipeline for Azure, built as code:
